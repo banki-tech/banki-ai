@@ -1,0 +1,9 @@
+services:
+  banki-ai:
+    build: .
+    container_name: banki-ai
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8002:8002"
+    restart: unless-stopped
