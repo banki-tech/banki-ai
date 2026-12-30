@@ -114,6 +114,48 @@ def _plain(text: str) -> str:
     return text.replace("\u202F", " ").replace("\u00A0", " ").replace("`", "").strip()
 
 
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0640]")
+_ASSISTANT_SUGGESTION_AR_START_RE = re.compile(
+    r"^(?:هل\s+(?:تفضل|تريد|ترغب|تحتاج|لديك|عندك|تبحث|تود|تحب|يمكنك|تستطيع|تقدر|يناسبك|تناسبك|حسابك|راتبك|مرتبك|دخلك|شركتك|عمرك|سنك)"
+    r"|ايهما|أيهما|ايهم|تحب\s|تفضل\s|تريد\s|ترغب\s|تحتاج\s|تود\s|حابب\s|عايزني\s|تحبني\s"
+    r"|(?:أ|ا)(?:حسب|قارن|رشح|عرض|شرح)\s*(?:لك|ليك)|(?:أ|ا)(?:وريك|ساعدك)"
+    r"|(?:كم|كام)\s+(?:دخلك|راتبك|مرتبك|تحتاج|تريد|تود|عمرك|سنك|المبلغ)"
+    r"|(?:ما\s+(?:هو|هي)?|إيه|ايه)\s+(?:دخلك|راتبك|مرتبك|ميزانيتك|المبلغ|طبيعة\s+عملك|وظيفتك|عمرك|سنك)"
+    r"|(?:أ|ا)خبرني\s+(?:عن\s+)?(?:دخلك|راتبك|مرتبك|ميزانيتك|شركتك|عملك)"
+    r"|شاركني\s+(?:دخلك|راتبك|مرتبك|ميزانيتك|شركتك))"
+)
+_ASSISTANT_SUGGESTION_AR_CUE_RE = re.compile(
+    r"(?:^|[\s،,])(?:دخلك|راتبك|مرتبك|ميزانيتك|شركتك|وظيفتك|عمرك|سنك|حسابك|احتياجاتك|تفضيلاتك"
+    r"|يناسبك|تناسبك|يفيدك|انسب\s+لك|أنسب\s+لك|مناسب\s+لك|مناسب\s+ليك"
+    r"|تفضلها|تفضله|تريده|تريدها|تحتاجه|تحتاجها|تستثمره|تقترضه|تحول\s+راتبك)(?:$|[\s،,.؟?!])"
+)
+_ASSISTANT_SUGGESTION_EN_START_RE = re.compile(
+    r"^(?:do you|would you|are you|have you|did you|will you|should i|shall i|want me to"
+    r"|can i\s+(?:help|calculate|compare|show|find)|let me\b|what is your|what's your"
+    r"|how much\s+(?:do you|is your|would you)|which\s+(?:one\s+)?(?:do you|fits you|suits you)"
+    r"|tell me\s+(?:your|about your)|please\s+(?:share|tell|provide|specify))\b",
+    re.IGNORECASE,
+)
+_ASSISTANT_SUGGESTION_EN_CUE_RE = re.compile(
+    r"\b(?:your\s+(?:salary|income|budget|company|business|age|job|employment|preference|preferences|needs|goal|goals|amount|deposit|loan|monthly|savings|account)"
+    r"|for you|suits you|fits you|do you prefer|would you prefer|you'd like|you want to|you need to)\b",
+    re.IGNORECASE,
+)
+
+
+def is_assistant_voiced_suggestion(text: str) -> bool:
+    normalized = _ARABIC_DIACRITICS_RE.sub("", text.strip())
+    if not normalized:
+        return True
+    if _ASSISTANT_SUGGESTION_AR_START_RE.search(normalized):
+        return True
+    if _ASSISTANT_SUGGESTION_AR_CUE_RE.search(normalized):
+        return True
+    if _ASSISTANT_SUGGESTION_EN_START_RE.search(normalized):
+        return True
+    return bool(_ASSISTANT_SUGGESTION_EN_CUE_RE.search(normalized))
+
+
 def _split_metadata(reply: str) -> tuple[str, list[str], bool, list[str]]:
     suggestions: list[str] = []
     s_match = _SUGGESTIONS_LINE_RE.search(reply)
@@ -122,7 +164,7 @@ def _split_metadata(reply: str) -> tuple[str, list[str], bool, list[str]]:
         seen: dict[str, None] = {}
         for part in re.split(r"\s*[|؛]\s*", raw):
             clean = _plain(part).strip(" \t\n\r\"'«»-•")
-            if 3 <= len(clean) <= 75:
+            if 3 <= len(clean) <= 75 and not is_assistant_voiced_suggestion(clean):
                 seen[clean] = None
         suggestions = list(seen.keys())[:3]
         reply = _SUGGESTIONS_STRIP_RE.sub("", reply).strip()
@@ -333,8 +375,12 @@ class AgentLoopService:
             cards = self._select_cards(shown, recommended, reply)
 
         final_locale = _reply_locale(reply)
-        if not suggestions and cards:
-            suggestions = _default_suggestions(cards, final_locale)
+        if cards and len(suggestions) < 2:
+            for fallback_item in _default_suggestions(cards, final_locale):
+                if fallback_item not in suggestions:
+                    suggestions.append(fallback_item)
+                if len(suggestions) >= 3:
+                    break
 
         primary_category = (
             str(cards[0].get("category")) if cards and cards[0].get("category") else toolbox.last_category
@@ -382,7 +428,7 @@ class AgentLoopService:
 
     def _cache_key(self, tenant: str, locale: str, message: str) -> str:
         norm = re.sub(r"\s+", " ", message.strip().lower())
-        return f"v2:{tenant}:{locale}:{hashlib.md5(norm.encode('utf-8')).hexdigest()}"
+        return f"v3:{tenant}:{locale}:{hashlib.md5(norm.encode('utf-8')).hexdigest()}"
 
     def _read_cache(self, key: str) -> ChatResponse | None:
         entry = self._response_cache.get(key)
@@ -583,7 +629,7 @@ Core Rules:
      3) Advisor Tip (1–2 lines): Highlight the clearest winner or trade-off.
      4) One Helpful Next-Step Question (1 short line).
    - Write numbers with standard commas (25,000 not 25 000).
-   - End with `SLUGS: slug-one, slug-two` (or `SLUGS: none`), followed by `SUGGESTIONS: q1 | q2 | q3` (2–3 concise clickable follow-ups in the customer's language, max 50 chars each).{cats_line}"""
+   - End with `SLUGS: slug-one, slug-two` (or `SLUGS: none`), followed by `SUGGESTIONS: q1 | q2 | q3` (2–3 concise clickable buttons in the customer's language, max 50 chars each, separated by `|`). CRITICAL FOR SUGGESTIONS: Each suggestion is sent AS THE CUSTOMER'S NEXT MESSAGE to Nour, so write EVERY suggestion strictly in the customer's first-person voice (requests/questions the customer asks YOU — e.g. Arabic: `قارن بين أول حسابين | إيه الأوراق المطلوبة؟ | احسبلي العائد الشهري` / English: `Compare the top 2 options | What documents do I need? | Show USD options`). NEVER write assistant-to-customer questions like `هل تفضّل...؟`, `كم راتبك؟`, `تحب أحسبلك...؟`, `Would you like...?`, or `What is your salary?`.{cats_line}"""
 
     def _has_budget(self, started: float) -> bool:
         total = self._settings.llm_total_timeout

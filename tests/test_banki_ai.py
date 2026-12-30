@@ -307,7 +307,7 @@ def test_shorthand_numbers_months_calculator_and_cross_unit_tenor():
 
 
 def test_locale_detection_metadata_suggestions_and_plain_cleanup():
-    from app.agent.loop import _plain, _split_metadata, detect_locale
+    from app.agent.loop import _plain, _split_metadata, detect_locale, is_assistant_voiced_suggestion
     from app.schemas import HistoryTurn
 
     ar_hist = [HistoryTurn(role="user", content="عايز قرض شخصي")]
@@ -315,7 +315,12 @@ def test_locale_detection_metadata_suggestions_and_plain_cleanup():
     assert detect_locale("CIB", ar_hist) == "ar"
     assert detect_locale("عايز شهادة بـ 20k", []) == "ar"
 
-    raw = "1) ميد بنك — حساب النشاط\n   *ليه يناسبك:* بحد أدنى 25\u202F000 جنيه\nSLUGS: midbank-1\nSUGGESTIONS: قارن بين أول حسابين | الأوراق المطلوبة؟"
+    raw = (
+        "1) ميد بنك — حساب النشاط\n"
+        "   *ليه يناسبك:* بحد أدنى 25\u202F000 جنيه\n"
+        "SLUGS: midbank-1\n"
+        "SUGGESTIONS: هل تفضّل حساب بدون رسوم؟ | قارن بين أول حسابين | What is your salary? | الأوراق المطلوبة؟"
+    )
     text, slugs, is_none, suggestions = _split_metadata(raw)
     assert slugs == ["midbank-1"]
     assert is_none is False
@@ -323,6 +328,13 @@ def test_locale_detection_metadata_suggestions_and_plain_cleanup():
     cleaned = _plain(text)
     assert "*" not in cleaned
     assert "25,000" in cleaned
+
+    assert is_assistant_voiced_suggestion("هل تفضّل فائدة ثابتة؟") is True
+    assert is_assistant_voiced_suggestion("كم راتبك الشهري؟") is True
+    assert is_assistant_voiced_suggestion("تحب أحسبلك العائد؟") is True
+    assert is_assistant_voiced_suggestion("Would you like a USD account?") is True
+    assert is_assistant_voiced_suggestion("احسبلي العائد الشهري على 100 ألف") is False
+    assert is_assistant_voiced_suggestion("Compare the top 2 cards") is False
 
 
 @respx.mock
