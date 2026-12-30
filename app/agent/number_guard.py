@@ -6,8 +6,11 @@ from app.agent.num import normalize_digits
 
 _THOUSAND_SPACE_RE = re.compile(r"(?<=\d)[ \u00A0\u202F\u2009](?=\d{3}(?!\d))")
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-_SCALE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ألف|الف|آلاف|alf|thousand|k\b|مليون|ملايين|million)", re.IGNORECASE)
-_MILLION_RE = re.compile(r"مليون|ملايين|million", re.IGNORECASE)
+_SCALE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(ألف|الف|آلاف|الاف|alf|thousand|k(?![a-z])|مليون|ملايين|million|mn(?![a-z])|m(?![a-z]))",
+    re.IGNORECASE,
+)
+_MILLION_RE = re.compile(r"^(?:مليون|ملايين|million|mn|m)$", re.IGNORECASE)
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[%٪]")
 
 _CURRENCIES = r"(?:EGP|USD|EUR|GBP|SAR|AED|KWD|QAR|جنيه(?:\s+مصري)?|ج\.م|دولار|يورو)"
@@ -37,7 +40,7 @@ def _expand_scales(text: str) -> str:
     cleaned = _without_separators(text)
 
     def _expand(match: re.Match[str]) -> str:
-        multiplier = 1_000_000 if _MILLION_RE.search(match.group(2)) else 1_000
+        multiplier = 1_000_000 if _MILLION_RE.match(match.group(2)) else 1_000
         value = float(match.group(1)) * multiplier
         return f"{value:.2f}".rstrip("0").rstrip(".")
 
@@ -61,7 +64,7 @@ def _is_small_count(number: str) -> bool:
 
 def ungrounded_numbers(reply: str, corpus: str) -> list[str]:
     expanded = _expand_scales(reply)
-    known = set(extract_numbers(corpus))
+    known = set(extract_numbers(_expand_scales(corpus)))
     known_percentages = set(extract_numbers(_without_currency_amounts(corpus)))
     percentages = _percentages(expanded)
 

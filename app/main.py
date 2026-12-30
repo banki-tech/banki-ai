@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 
-from app.agent.loop import AgentLoopService
+from app.agent.loop import AgentLoopService, detect_locale
 from app.config import Settings, get_settings
 from app.data.backend_client import BackendDataClient
 from app.data.knowledge_index import KnowledgeIndex
@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BankiHub AI Service (Ask Nour)",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -72,21 +72,22 @@ async def chat(
     settings: Settings = Depends(get_settings),
 ) -> ChatResponse:
     tenant = (x_tenant or settings.default_tenant).strip().lower() or settings.default_tenant
-    locale = _parse_locale(accept_language)
+    page_locale = _parse_locale(accept_language)
+    chat_locale = detect_locale(payload.message.strip(), payload.history, page_locale)
 
     backend: BackendDataClient = app.state.backend
     agent: AgentLoopService = app.state.agent
 
     try:
         catalog = await backend.get_catalog(tenant)
-        docs = await backend.get_knowledge(tenant, locale)
+        docs = await backend.get_knowledge(tenant, chat_locale)
     except Exception:
-        return agent.unavailable(locale)
+        return agent.unavailable(chat_locale)
 
     product_index = ProductIndex(
         products=catalog.products,
         rate_attributes=catalog.rate_attributes,
-        locale=locale,
+        locale=chat_locale,
         max_results=settings.max_results,
     )
     knowledge_index = KnowledgeIndex(docs)
@@ -97,5 +98,6 @@ async def chat(
         products=product_index,
         knowledge=knowledge_index,
         rate_attributes=catalog.rate_attributes,
-        locale=locale,
+        locale=chat_locale,
+        tenant=tenant,
     )

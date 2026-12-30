@@ -24,6 +24,14 @@ DEFAULT_RATE_ATTRIBUTES: dict[str, str] = {
     "islamic-corporate-credit-card": "cocc_interest_rate",
 }
 
+DEFAULT_OTHER_CATEGORIES: dict[str, str] = {
+    "Islamic-Account-Banking": "Islamic savings accounts (saving_min_opening_amount, saving_currency, saving_interest_calculation)",
+    "islamic-banking": "Islamic personal Murabaha finance (pfin_amount_max, pfin_tenor_max, pfin_min_income)",
+    "Islamic-car-loans": "Islamic car Murabaha finance (carf_amount_max, carf_tenor_max, carf_min_income)",
+    "islamic-business-finance": "Islamic SME/corporate finance (bizf_amount_max, bizf_tenor_max, bizf_min_income)",
+    "islamic-mutual-funds": "Islamic Sharia-compliant mutual funds (imf_fund_type, imf_min_subscription, imf_frequency)",
+}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -38,6 +46,7 @@ class Settings(BaseSettings):
     default_tenant: str = "eg"
     catalog_cache_ttl: int = 300
     knowledge_cache_ttl: int = 600
+    response_cache_ttl: int = 300
     catalog_snapshot_path: str = ""
     knowledge_snapshot_path: str = ""
 
@@ -46,9 +55,10 @@ class Settings(BaseSettings):
     llm_model: str = "auto:bankihub-chat"
     llm_reasoning_effort: str = "low"
     llm_temperature: float = 0.2
+    llm_max_tokens: int = 1800
     llm_max_steps: int = 4
-    llm_request_timeout: int = 12
-    llm_total_timeout: int = 24
+    llm_request_timeout: int = 20
+    llm_total_timeout: int = 26
 
     redact_pii: bool = True
     max_results: int = 8

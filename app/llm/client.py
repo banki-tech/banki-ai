@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -38,6 +39,8 @@ class LlmClient:
             "messages": messages,
             "temperature": self._settings.llm_temperature,
         }
+        if self._settings.llm_max_tokens > 0:
+            body["max_completion_tokens"] = self._settings.llm_max_tokens
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -48,6 +51,7 @@ class LlmClient:
 
         last_exc: Exception | None = None
         for attempt in range(2):
+            attempt_started = time.monotonic()
             try:
                 if self._http is not None:
                     response = await self._http.post(url, headers=headers, json=body, timeout=req_timeout)
@@ -71,8 +75,9 @@ class LlmClient:
                 return response.json()
             except (httpx.TimeoutException, httpx.ConnectError) as exc:
                 last_exc = exc
-                if attempt == 0:
-                    logger.warning("Transient LLM network error (%s), retrying once...", exc)
+                elapsed = time.monotonic() - attempt_started
+                if attempt == 0 and elapsed < 12.0 and req_timeout >= 6.0:
+                    logger.warning("Fast transient LLM error after %.1fs (%s), retrying once...", elapsed, exc)
                     continue
                 raise
 

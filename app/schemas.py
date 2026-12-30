@@ -20,6 +20,7 @@ class ProductCard(BaseModel):
     slug: str
     url: str
     bank_slug: str | None = None
+    category_slug: str | None = None
     title: str
 
 
@@ -29,6 +30,7 @@ class ChatResponse(BaseModel):
     suggestions: list[str] = Field(default_factory=list)
     response_mode: Literal["agent_answer", "unavailable"] = "agent_answer"
     url: str | None = None
+    category_slug: str | None = None
     products: list[ProductCard] = Field(default_factory=list)
     route: str | None = None
     grounded: bool = True

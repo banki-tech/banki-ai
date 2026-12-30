@@ -252,12 +252,159 @@ def test_chat_endpoint_tool_calling_pii_and_auth():
             assert body["grounded"] is True
             assert "19%" in body["reply"]
             assert body["products"][0]["slug"] == "cib-loan"
+            assert body["products"][0]["category_slug"] == "personal-loans"
+            assert body["category_slug"] == "personal-loans"
+            assert len(body["suggestions"]) >= 2
 
             assert llm_route.call_count == 2
             for call in llm_route.calls:
                 sent = json.loads(call.request.content)
                 assert sent["model"] == "auto:bankihub-chat"
                 assert sent["reasoning_effort"] == "low"
+                assert sent["max_completion_tokens"] == 1800
                 assert "01099887766" not in json.dumps(sent, ensure_ascii=False)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_shorthand_numbers_months_calculator_and_cross_unit_tenor():
+    from app.agent.num import parse_number
+
+    assert parse_number("20k") == 20000.0
+    assert parse_number("1.5m") == 1500000.0
+    assert parse_number("50 ألف") == 50000.0
+    assert parse_number("صفر") == 0.0
+    assert parse_number("6 Months") == 6.0
+
+    dep = deposit_return({"amount": "20k", "annual_rate_percent": 24, "months": 6})
+    assert dep["monthly_interest"] == 400.0
+    assert dep["total_interest"] == 2400.0
+    assert dep["total_after_term"] == 22400.0
+
+    td_products = [
+        {
+            "slug": "td-6m",
+            "title": {"en": "6M TD", "ar": "وديعة 6 شهور"},
+            "bank_slug": "cib",
+            "bank_title": {"en": "CIB", "ar": "CIB"},
+            "category_slug": "Islamic-car-loans",
+            "category_title": {"en": "Islamic Car", "ar": "سيارات إسلامي"},
+            "attrs": {"tenor": {"v": "6 Months", "s": None}},
+        },
+        {
+            "slug": "td-2y",
+            "title": {"en": "2Y TD", "ar": "وديعة سنتين"},
+            "bank_slug": "nbe",
+            "bank_title": {"en": "NBE", "ar": "الأهلي"},
+            "category_slug": "Islamic-car-loans",
+            "category_title": {"en": "Islamic Car", "ar": "سيارات إسلامي"},
+            "attrs": {"tenor": {"v": "2 Years", "s": None}},
+        },
+    ]
+    idx = ProductIndex(td_products, locale="ar")
+    res = idx.search({"category_slug": "islamic-car-loans", "filters": ["tenor lte 1 Year"]})
+    assert [p["slug"] for p in res["products"]] == ["td-6m"]
+
+
+def test_locale_detection_metadata_suggestions_and_plain_cleanup():
+    from app.agent.loop import _plain, _split_metadata, detect_locale
+    from app.schemas import HistoryTurn
+
+    ar_hist = [HistoryTurn(role="user", content="عايز قرض شخصي")]
+    assert detect_locale("I want a 20k loan", ar_hist) == "en"
+    assert detect_locale("CIB", ar_hist) == "ar"
+    assert detect_locale("عايز شهادة بـ 20k", []) == "ar"
+
+    raw = "1) ميد بنك — حساب النشاط\n   *ليه يناسبك:* بحد أدنى 25\u202F000 جنيه\nSLUGS: midbank-1\nSUGGESTIONS: قارن بين أول حسابين | الأوراق المطلوبة؟"
+    text, slugs, is_none, suggestions = _split_metadata(raw)
+    assert slugs == ["midbank-1"]
+    assert is_none is False
+    assert suggestions == ["قارن بين أول حسابين", "الأوراق المطلوبة؟"]
+    cleaned = _plain(text)
+    assert "*" not in cleaned
+    assert "25,000" in cleaned
+
+
+@respx.mock
+def test_arabic_titles_served_on_en_header_and_response_cache():
+    settings = Settings(
+        internal_token="secret-123",
+        backend_api_url="http://laravel.test/api/v1",
+        llm_base_url="http://freellmapi.test:3001/v1",
+        llm_api_key="freellmapi-test-key",
+        response_cache_ttl=300,
+    )
+    respx.get("http://laravel.test/api/v1/internal/ai/catalog").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "status": "success", "data": {"tenant": "eg", "rate_attributes": {"personal-loans": "loan_interest_rate"}, "products": SAMPLE_PRODUCTS}},
+        )
+    )
+    respx.get("http://laravel.test/api/v1/internal/ai/knowledge").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "status": "success", "data": {"tenant": "eg", "locale": "ar", "documents": SAMPLE_DOCS}},
+        )
+    )
+    llm_route = respx.post("http://freellmapi.test:3001/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "search_products", "arguments": json.dumps({"category_slug": "personal-loans", "limit": 1})},
+                            }],
+                        }
+                    }]
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "1) البنك التجاري الدولي — قرض شخصي CIB بفائدة 19%.\nSLUGS: cib-loan\nSUGGESTIONS: احسب القسط الشهري | الأوراق المطلوبة",
+                        }
+                    }]
+                },
+            ),
+        ]
+    )
+
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        with TestClient(app) as client:
+            app.state.backend = BackendDataClient(settings)
+            app.state.llm = LlmClient(settings)
+            app.state.agent = AgentLoopService(settings, app.state.llm)
+
+            # Arabic message on EN page -> must return Arabic product title & suggestions
+            r1 = client.post(
+                "/v1/chat",
+                headers={"X-Internal-Token": "secret-123", "X-Tenant": "eg", "Accept-Language": "en"},
+                json={"message": "عايز أفضل قرض شخصي"},
+            )
+            assert r1.status_code == 200
+            b1 = r1.json()
+            assert b1["products"][0]["title"] == "قرض شخصي CIB"
+            assert b1["suggestions"] == ["احسب القسط الشهري", "الأوراق المطلوبة"]
+            assert llm_route.call_count == 2
+
+            # Identical standalone question hits response cache (0 extra LLM calls)
+            r2 = client.post(
+                "/v1/chat",
+                headers={"X-Internal-Token": "secret-123", "X-Tenant": "eg", "Accept-Language": "en"},
+                json={"message": "عايز أفضل قرض شخصي"},
+            )
+            assert r2.status_code == 200
+            assert r2.json()["reply"] == b1["reply"]
+            assert llm_route.call_count == 2
     finally:
         app.dependency_overrides.clear()
